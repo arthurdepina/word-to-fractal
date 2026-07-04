@@ -1,0 +1,849 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>word → fractal</title>
+<style>
+  :root {
+    --bg: #000000;
+    --fg: #d6d6d6;
+    --dim: #7a7a7a;
+    --faint: #3a3a3a;
+    --border: #2c2c2c;
+    --accent: #e8b84b;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: var(--bg);
+    color: var(--fg);
+    font-family: ui-monospace, "Cascadia Code", "JetBrains Mono", Menlo, Consolas, monospace;
+    font-size: 15px;
+    line-height: 1.5;
+  }
+  main {
+    max-width: 84ch;
+    margin: 0 auto;
+    padding: 2rem 1rem 3rem;
+  }
+  header { margin-bottom: 1.5rem; }
+  h1 {
+    font-size: 1.1rem;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    margin: 0;
+    color: var(--fg);
+  }
+  h1 .arrow { color: var(--accent); }
+  .subtitle {
+    color: var(--dim);
+    margin-top: 0.25rem;
+  }
+  .rule {
+    border: none;
+    border-top: 1px solid var(--border);
+    margin: 1.25rem 0;
+  }
+  .prompt-row {
+    display: flex;
+    align-items: center;
+    gap: 0.75ch;
+    margin-bottom: 1rem;
+  }
+  .prompt-row label { color: var(--dim); white-space: nowrap; }
+  .prompt-row .caret { color: var(--accent); }
+  input[type="text"] {
+    flex: 1;
+    background: transparent;
+    border: 1px solid var(--border);
+    color: var(--fg);
+    font: inherit;
+    padding: 0.4rem 0.75ch;
+    outline: none;
+    min-width: 0;
+  }
+  input[type="text"]:focus { border-color: var(--dim); }
+  input[type="text"]::placeholder { color: var(--faint); }
+
+  .frame {
+    border: 1px solid var(--border);
+    position: relative;
+  }
+  canvas {
+    display: block;
+    width: 100%;
+    aspect-ratio: 4 / 3;
+    cursor: grab;
+    touch-action: none;
+    background: #000;
+  }
+  canvas.dragging { cursor: grabbing; }
+
+  .controls {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    margin-top: 0.75rem;
+  }
+  button {
+    background: transparent;
+    border: 1px solid var(--border);
+    color: var(--fg);
+    font: inherit;
+    padding: 0.25rem 1ch;
+    cursor: pointer;
+  }
+  button:hover { border-color: var(--dim); }
+  button.active { border-color: var(--accent); color: var(--accent); }
+  .spacer { flex: 1; }
+
+  .legend {
+    margin-top: 1rem;
+    color: var(--dim);
+    font-size: 0.9rem;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+  .legend b { color: var(--fg); font-weight: 400; }
+  .legend .k { color: var(--faint); }
+
+  footer {
+    margin-top: 1.5rem;
+    color: var(--faint);
+    font-size: 0.85rem;
+  }
+  .nogl {
+    padding: 2rem;
+    color: var(--dim);
+    text-align: center;
+  }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>WORD <span class="arrow">→</span> FRACTAL</h1>
+    <div class="subtitle">cada palavra é a semente de um fractal único e determinístico</div>
+  </header>
+
+  <div class="prompt-row">
+    <label for="word"><span class="caret">&gt;</span> palavra:</label>
+    <input id="word" type="text" placeholder="mandelbrot" autocomplete="off"
+           autocapitalize="off" spellcheck="false">
+  </div>
+
+  <div class="frame">
+    <canvas id="canvas"></canvas>
+  </div>
+
+  <div class="controls">
+    <button id="zoom-in" title="aproximar">[ + ]</button>
+    <button id="zoom-out" title="afastar">[ − ]</button>
+    <button id="reset" title="voltar à visão inicial">[ ↺ reset ]</button>
+    <div class="spacer"></div>
+    <button id="auto" title="mergulhar automaticamente no fractal">[ ▶ zoom automático ]</button>
+  </div>
+
+  <div class="legend" id="legend"></div>
+
+  <hr class="rule">
+  <footer>
+    arraste para mover · role/pinça para dar zoom · palavras famosas geram fractais famosos
+    (tente “julia”, “burning ship”, “newton”, “phoenix”, “tricorn”)
+  </footer>
+</main>
+
+<script>
+'use strict';
+
+/* ================= modos ================= */
+const MODE = {
+  MANDEL: 0, JULIA2: 1, JULIA3: 2, SHIP: 3, SHIPJ: 4,
+  TRICORN: 5, TRICORNJ: 6, PHOENIX: 7, NEWTON: 8,
+};
+
+const FORMULAS = {
+  [MODE.MANDEL]:   'z ← z² + c',
+  [MODE.JULIA2]:   'z ← z² + c',
+  [MODE.JULIA3]:   'z ← z³ + c',
+  [MODE.SHIP]:     'z ← (|Re z| + i·|Im z|)² + c',
+  [MODE.SHIPJ]:    'z ← (|Re z| + i·|Im z|)² + c',
+  [MODE.TRICORN]:  'z ← z̄² + c',
+  [MODE.TRICORNJ]: 'z ← z̄² + c',
+  [MODE.PHOENIX]:  'z ← z² + c + p·z₋₁',
+  [MODE.NEWTON]:   'z ← z − (z³ − 1)/(3z²)',
+};
+
+/* ================= hash / prng ================= */
+function xmur3(str) {
+  let h = 1779033703 ^ str.length;
+  for (let i = 0; i < str.length; i++) {
+    h = Math.imul(h ^ str.charCodeAt(i), 3432918353);
+    h = (h << 13) | (h >>> 19);
+  }
+  return function () {
+    h = Math.imul(h ^ (h >>> 16), 2246822507);
+    h = Math.imul(h ^ (h >>> 13), 3266489909);
+    return (h ^= h >>> 16) >>> 0;
+  };
+}
+function mulberry32(a) {
+  return function () {
+    a |= 0; a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+function normalizeWord(w) {
+  return w.normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase().trim().replace(/\s+/g, ' ');
+}
+
+/* ================= paletas (cosseno, à la Inigo Quilez) ================= */
+const PAL_C_POOL = [
+  [1.0, 1.0, 1.0], [1.0, 1.0, 0.5], [1.0, 0.7, 0.4],
+  [0.8, 0.8, 0.5], [1.2, 1.0, 0.8], [1.0, 0.9, 0.6],
+];
+function randomPalette(rng) {
+  return {
+    A: [0.5, 0.5, 0.5],
+    B: [0.5, 0.5, 0.5],
+    C: PAL_C_POOL[Math.floor(rng() * PAL_C_POOL.length)],
+    D: [rng(), rng(), rng()],
+  };
+}
+const PALETTES = {
+  classic: { A: [0.5, 0.5, 0.5], B: [0.5, 0.5, 0.5], C: [1, 1, 1], D: [0.00, 0.10, 0.20] },
+  ocean:   { A: [0.5, 0.5, 0.5], B: [0.5, 0.5, 0.5], C: [1, 1, 1], D: [0.30, 0.20, 0.20] },
+  fire:    { A: [0.5, 0.4, 0.3], B: [0.6, 0.5, 0.4], C: [1, 0.9, 0.7], D: [0.00, 0.10, 0.20] },
+  rainbow: { A: [0.5, 0.5, 0.5], B: [0.5, 0.5, 0.5], C: [1, 1, 1], D: [0.00, 0.33, 0.67] },
+};
+
+/* ================= iteração na CPU (para escolher c e âncoras de zoom) ==== */
+function cpuIter(cfg, x, y, maxIter) {
+  const m = cfg.mode;
+  if (m === MODE.SHIP || m === MODE.SHIPJ) y = -y; // mesmo flip do shader
+  let zx, zy, cx, cy;
+  const isMandelForm = (m === MODE.MANDEL || m === MODE.SHIP || m === MODE.TRICORN);
+  if (isMandelForm) { zx = 0; zy = 0; cx = x; cy = y; }
+  else { zx = x; zy = y; cx = cfg.c[0]; cy = cfg.c[1]; }
+
+  if (m === MODE.NEWTON) {
+    // converge para uma raiz de z³ = 1; devolve nº de iterações até convergir
+    let n = 0;
+    for (; n < maxIter; n++) {
+      const zx2 = zx * zx - zy * zy, zy2 = 2 * zx * zy;              // z²
+      const wx = zx * zx2 - zy * zy2 - 1, wy = zx * zy2 + zy * zx2;  // z³ − 1
+      if (wx * wx + wy * wy < 1e-10) break;
+      const dx = 3 * zx2, dy = 3 * zy2;                              // 3z²
+      const dd = dx * dx + dy * dy + 1e-12;
+      zx -= (wx * dx + wy * dy) / dd;                                // z − (z³−1)/(3z²)
+      zy -= (wy * dx - wx * dy) / dd;
+    }
+    return n;
+  }
+
+  let px = cfg.p ? cfg.p[0] : 0, py = cfg.p ? cfg.p[1] : 0;
+  let ox = 0, oy = 0; // z anterior (phoenix)
+  let n = 0;
+  for (; n < maxIter; n++) {
+    if (zx * zx + zy * zy > 256) return n;
+    let nx, ny;
+    if (m === MODE.JULIA3) {
+      nx = zx * zx * zx - 3 * zx * zy * zy + cx;
+      ny = 3 * zx * zx * zy - zy * zy * zy + cy;
+    } else if (m === MODE.SHIP || m === MODE.SHIPJ) {
+      const ax = Math.abs(zx), ay = Math.abs(zy);
+      nx = ax * ax - ay * ay + cx;
+      ny = 2 * ax * ay + cy;
+    } else if (m === MODE.TRICORN || m === MODE.TRICORNJ) {
+      nx = zx * zx - zy * zy + cx;
+      ny = -2 * zx * zy + cy;
+    } else if (m === MODE.PHOENIX) {
+      nx = zx * zx - zy * zy + cx + px * ox - py * oy;
+      ny = 2 * zx * zy + cy + px * oy + py * ox;
+      ox = zx; oy = zy;
+    } else { // MANDEL / JULIA2
+      nx = zx * zx - zy * zy + cx;
+      ny = 2 * zx * zy + cy;
+    }
+    zx = nx; zy = ny;
+  }
+  return maxIter; // interior
+}
+
+/* pontuação: quão “interessante” fica o fractal na visão padrão */
+function scoreConfig(cfg) {
+  const N = 36, MAX = 60;
+  const { cx, cy, scale } = cfg.view;
+  const aspect = 4 / 3;
+  const grid = new Uint8Array(N * N);
+  let inside = 0;
+  for (let j = 0; j < N; j++) {
+    for (let i = 0; i < N; i++) {
+      const x = cx + (i / (N - 1) - 0.5) * 2 * scale * aspect;
+      const y = cy + (j / (N - 1) - 0.5) * 2 * scale;
+      const n = cpuIter(cfg, x, y, MAX);
+      const isIn = n >= MAX ? 1 : 0;
+      grid[j * N + i] = isIn;
+      inside += isIn;
+    }
+  }
+  const f = inside / (N * N);
+  let edges = 0;
+  for (let j = 0; j < N; j++)
+    for (let i = 0; i < N - 1; i++)
+      if (grid[j * N + i] !== grid[j * N + i + 1]) edges++;
+  for (let j = 0; j < N - 1; j++)
+    for (let i = 0; i < N; i++)
+      if (grid[j * N + i] !== grid[(j + 1) * N + i]) edges++;
+  // queremos uma mistura de interior e exterior, com bastante borda
+  let w = f * (1 - f);
+  if (f < 0.02 || f > 0.95) w *= 0.05;
+  return edges * w;
+}
+
+/* ================= palavra → configuração ================= */
+const DEFAULT_VIEWS = {
+  [MODE.MANDEL]:   { cx: -0.6,  cy: 0,    scale: 1.35 },
+  [MODE.SHIP]:     { cx: -0.5,  cy: 0.35, scale: 1.4 },
+  [MODE.TRICORN]:  { cx: -0.25, cy: 0,    scale: 1.7 },
+  [MODE.NEWTON]:   { cx: 0,     cy: 0,    scale: 1.6 },
+};
+function juliaView() { return { cx: 0, cy: 0, scale: 1.6 }; }
+
+const SPECIALS = {
+  'mandelbrot': () => ({
+    mode: MODE.MANDEL, c: [0, 0], view: { ...DEFAULT_VIEWS[MODE.MANDEL] },
+    palette: PALETTES.classic, colScale: 1.0, colOffset: 0.0,
+    label: 'conjunto de Mandelbrot',
+  }),
+  'julia': () => ({
+    mode: MODE.JULIA2, c: [-0.7269, 0.1889], view: juliaView(),
+    palette: PALETTES.ocean, colScale: 1.0, colOffset: 0.2,
+    label: 'conjunto de Julia',
+  }),
+  'burning ship': () => ({
+    mode: MODE.SHIP, c: [0, 0], view: { ...DEFAULT_VIEWS[MODE.SHIP] },
+    palette: PALETTES.fire, colScale: 1.0, colOffset: 0.5,
+    label: 'Burning Ship',
+  }),
+  'tricorn': () => ({
+    mode: MODE.TRICORN, c: [0, 0], view: { ...DEFAULT_VIEWS[MODE.TRICORN] },
+    palette: PALETTES.rainbow, colScale: 0.8, colOffset: 0.1,
+    label: 'Tricorn (Mandelbar)',
+  }),
+  'phoenix': () => ({
+    mode: MODE.PHOENIX, c: [0.5667, 0], p: [-0.5, 0], view: juliaView(),
+    palette: PALETTES.classic, colScale: 1.1, colOffset: 0.6,
+    label: 'fractal Phoenix',
+  }),
+  'newton': () => ({
+    mode: MODE.NEWTON, c: [0, 0], view: { ...DEFAULT_VIEWS[MODE.NEWTON] },
+    palette: PALETTES.rainbow, colScale: 1.0, colOffset: 0.0,
+    label: 'fractal de Newton (z³ − 1)',
+  }),
+};
+SPECIALS['burningship'] = SPECIALS['burning ship'];
+SPECIALS['navio em chamas'] = SPECIALS['burning ship'];
+SPECIALS['ship'] = SPECIALS['burning ship'];
+SPECIALS['mandelbar'] = SPECIALS['tricorn'];
+SPECIALS['fenix'] = SPECIALS['phoenix'];
+
+const RANDOM_MODES = [
+  { mode: MODE.JULIA2,   w: 0.50, label: 'conjunto de Julia' },
+  { mode: MODE.JULIA3,   w: 0.15, label: 'conjunto de Julia cúbico' },
+  { mode: MODE.SHIPJ,    w: 0.12, label: 'Julia do Burning Ship' },
+  { mode: MODE.TRICORNJ, w: 0.13, label: 'Julia do Tricorn' },
+  { mode: MODE.PHOENIX,  w: 0.10, label: 'fractal Phoenix' },
+];
+
+function candidateC(mode, rng) {
+  if (mode === MODE.JULIA2) {
+    const r = rng();
+    if (r < 0.5) {
+      // borda do cardioide principal + leve perturbação → dendritos/espirais
+      const t = rng() * Math.PI * 2;
+      let cx = 0.5 * Math.cos(t) - 0.25 * Math.cos(2 * t);
+      let cy = 0.5 * Math.sin(t) - 0.25 * Math.sin(2 * t);
+      cx += (rng() - 0.5) * 0.08; cy += (rng() - 0.5) * 0.08;
+      return [cx, cy];
+    } else if (r < 0.7) {
+      // borda do bulbo de período 2
+      const t = rng() * Math.PI * 2;
+      return [-1 + 0.25 * Math.cos(t) * (1 + (rng() - 0.5) * 0.3),
+              0.25 * Math.sin(t) * (1 + (rng() - 0.5) * 0.3)];
+    }
+    const t = rng() * Math.PI * 2, rad = 0.3 + rng() * 1.0;
+    return [rad * Math.cos(t), rad * Math.sin(t)];
+  }
+  if (mode === MODE.JULIA3) {
+    const t = rng() * Math.PI * 2, rad = 0.3 + rng() * 0.55;
+    return [rad * Math.cos(t), rad * Math.sin(t)];
+  }
+  if (mode === MODE.PHOENIX) {
+    return [0.2 + rng() * 0.45, (rng() - 0.5) * 0.15];
+  }
+  const t = rng() * Math.PI * 2, rad = 0.3 + rng() * 1.2;
+  return [rad * Math.cos(t), rad * Math.sin(t)];
+}
+
+function configFromWord(raw) {
+  const word = normalizeWord(raw) || 'mandelbrot';
+  const special = SPECIALS[word];
+  if (special) {
+    const cfg = special();
+    cfg.word = word;
+    cfg.seed = null;
+    return cfg;
+  }
+  const seedFn = xmur3(word);
+  const seed = seedFn();
+  const rng = mulberry32(seed);
+
+  // escolhe família de fractal
+  let r = rng(), acc = 0, pick = RANDOM_MODES[0];
+  for (const m of RANDOM_MODES) { acc += m.w; if (r <= acc) { pick = m; break; } }
+
+  // gera candidatos (determinístico) e fica com o primeiro suficientemente
+  // interessante — assim palavras diferentes exploram regiões diferentes,
+  // em vez de convergirem todas para a região de pontuação máxima
+  const cands = [];
+  let best = null, bestScore = -1;
+  for (let i = 0; i < 22; i++) {
+    const c = candidateC(pick.mode, rng);
+    const p = pick.mode === MODE.PHOENIX
+      ? [-0.25 - rng() * 0.45, (rng() - 0.5) * 0.15] : null;
+    const cand = { mode: pick.mode, c, p, view: juliaView() };
+    cand.score = scoreConfig(cand);
+    cands.push(cand);
+    if (cand.score > bestScore) { bestScore = cand.score; best = cand; }
+  }
+  const threshold = Math.max(8, bestScore * 0.45);
+  for (const cand of cands) {
+    if (cand.score >= threshold) { best = cand; break; }
+  }
+
+  best.palette = randomPalette(rng);
+  best.colScale = 0.6 + rng() * 0.7;
+  best.colOffset = rng();
+  best.label = pick.label;
+  best.word = word;
+  best.seed = seed;
+  return best;
+}
+
+/* ================= WebGL ================= */
+const canvas = document.getElementById('canvas');
+const gl = canvas.getContext('webgl', { antialias: false, preserveDrawingBuffer: false });
+
+const VSRC = `
+attribute vec2 a_pos;
+void main() { gl_Position = vec4(a_pos, 0.0, 1.0); }
+`;
+
+const FSRC = `
+precision highp float;
+uniform vec2  u_res;
+uniform vec2  u_center;
+uniform float u_scale;
+uniform vec2  u_c;
+uniform vec2  u_p;
+uniform int   u_mode;
+uniform float u_iter;
+uniform vec3  u_palA, u_palB, u_palC, u_palD;
+uniform float u_colScale, u_colOffset;
+
+vec3 pal(float t) {
+  return u_palA + u_palB * cos(6.2831853 * (u_palC * t + u_palD));
+}
+vec2 cmul(vec2 a, vec2 b) { return vec2(a.x*b.x - a.y*b.y, a.x*b.y + a.y*b.x); }
+vec2 cdiv(vec2 a, vec2 b) {
+  float d = dot(b, b) + 1e-12;
+  return vec2(a.x*b.x + a.y*b.y, a.y*b.x - a.x*b.y) / d;
+}
+
+void main() {
+  vec2 uv = (gl_FragCoord.xy - 0.5 * u_res) / u_res.y * 2.0;
+  vec2 pt = u_center + uv * u_scale;
+
+  if (u_mode == 8) { /* Newton, z^3 = 1 */
+    vec2 z = pt;
+    float n = 0.0;
+    for (int i = 0; i < 128; i++) {
+      vec2 z2 = cmul(z, z);
+      vec2 z3 = cmul(z2, z);
+      vec2 f  = z3 - vec2(1.0, 0.0);
+      if (dot(f, f) < 1e-12) break;
+      z -= cdiv(f, 3.0 * z2);
+      n += 1.0;
+    }
+    float ang = atan(z.y, z.x) / 6.2831853;   /* raiz → matiz */
+    vec3 col = pal(ang * u_colScale + u_colOffset);
+    col *= 0.25 + 0.75 * exp(-0.09 * n);
+    gl_FragColor = vec4(col, 1.0);
+    return;
+  }
+
+  bool ship = (u_mode == 3 || u_mode == 4);
+  vec2 q = ship ? vec2(pt.x, -pt.y) : pt;
+
+  bool mandelForm = (u_mode == 0 || u_mode == 3 || u_mode == 5);
+  vec2 z = mandelForm ? vec2(0.0) : q;
+  vec2 c = mandelForm ? q : u_c;
+
+  vec2 zo = vec2(0.0);   /* z anterior (phoenix) */
+  float n = -1.0;
+  vec2 zesc = vec2(0.0);
+
+  for (int i = 0; i < 1600; i++) {
+    if (float(i) >= u_iter) break;
+    if (dot(z, z) > 256.0) { n = float(i); zesc = z; break; }
+    vec2 nz;
+    if (u_mode == 2) {                    /* z^3 + c */
+      nz = cmul(cmul(z, z), z) + c;
+    } else if (u_mode == 3 || u_mode == 4) { /* burning ship */
+      vec2 a = abs(z);
+      nz = vec2(a.x*a.x - a.y*a.y, 2.0*a.x*a.y) + c;
+    } else if (u_mode == 5 || u_mode == 6) { /* tricorn */
+      nz = vec2(z.x*z.x - z.y*z.y, -2.0*z.x*z.y) + c;
+    } else if (u_mode == 7) {             /* phoenix */
+      nz = cmul(z, z) + c + cmul(u_p, zo);
+      zo = z;
+    } else {                              /* mandelbrot / julia */
+      nz = vec2(z.x*z.x - z.y*z.y, 2.0*z.x*z.y) + c;
+    }
+    z = nz;
+  }
+
+  if (n < 0.0) {
+    gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0);   /* interior */
+    return;
+  }
+  float sn = n - log2(log2(dot(zesc, zesc))) + 4.0;  /* contagem suave */
+  float t = sqrt(max(sn, 0.0)) * 0.11 * u_colScale + u_colOffset;
+  vec3 col = pal(t);
+  col *= smoothstep(0.0, 6.0, sn);  /* exterior distante esmaece para preto */
+  gl_FragColor = vec4(col, 1.0);
+}
+`;
+
+function makeProgram(gl, vsrc, fsrc) {
+  function sh(type, src) {
+    const s = gl.createShader(type);
+    gl.shaderSource(s, src);
+    gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS))
+      throw new Error(gl.getShaderInfoLog(s));
+    return s;
+  }
+  const p = gl.createProgram();
+  gl.attachShader(p, sh(gl.VERTEX_SHADER, vsrc));
+  gl.attachShader(p, sh(gl.FRAGMENT_SHADER, fsrc));
+  gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS))
+    throw new Error(gl.getProgramInfoLog(p));
+  return p;
+}
+
+let prog, uni = {};
+if (gl) {
+  prog = makeProgram(gl, VSRC, FSRC);
+  gl.useProgram(prog);
+  const buf = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+  const loc = gl.getAttribLocation(prog, 'a_pos');
+  gl.enableVertexAttribArray(loc);
+  gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+  for (const name of ['u_res', 'u_center', 'u_scale', 'u_c', 'u_p', 'u_mode', 'u_iter',
+    'u_palA', 'u_palB', 'u_palC', 'u_palD', 'u_colScale', 'u_colOffset'])
+    uni[name] = gl.getUniformLocation(prog, name);
+} else {
+  document.querySelector('.frame').innerHTML =
+    '<div class="nogl">seu navegador não suporta WebGL :(</div>';
+}
+
+/* ================= estado ================= */
+const state = {
+  cfg: null,
+  cx: 0, cy: 0, scale: 1.6,
+  baseView: null,
+  dirty: true,
+  auto: false,       // zoom automático ligado?
+  autoDir: 1,        // 1 = mergulhando, -1 = voltando
+  anchor: null,      // ponto-alvo do mergulho
+  anchorScale: 1,    // escala quando a âncora foi calculada
+};
+const MAX_ZOOM = 3e4;
+
+function setConfig(cfg) {
+  state.cfg = cfg;
+  state.baseView = { ...cfg.view };
+  state.cx = cfg.view.cx;
+  state.cy = cfg.view.cy;
+  state.scale = cfg.view.scale;
+  state.anchor = null;
+  state.dirty = true;
+  updateLegend();
+}
+
+function zoomLevel() { return state.baseView.scale / state.scale; }
+
+function maxIterations() {
+  const z = Math.max(1, zoomLevel());
+  return Math.min(1200, Math.floor(220 + 70 * Math.log2(z)));
+}
+
+/* acha um ponto interessante (borda do fractal) perto do centro da visão */
+function findAnchor() {
+  const cfg = state.cfg;
+  const N = 40, MAX = Math.min(400, maxIterations());
+  const aspect = canvas.clientWidth / Math.max(1, canvas.clientHeight);
+  let bestN = -1, bx = state.cx, by = state.cy;
+  const span = 0.7; // busca na região central
+  for (let j = 0; j < N; j++) {
+    for (let i = 0; i < N; i++) {
+      const x = state.cx + (i / (N - 1) - 0.5) * 2 * state.scale * aspect * span;
+      const y = state.cy + (j / (N - 1) - 0.5) * 2 * state.scale * span;
+      const n = cpuIter(cfg, x, y, MAX);
+      const finite = cfg.mode === MODE.NEWTON ? n : (n >= MAX ? -1 : n);
+      if (finite > bestN) { bestN = finite; bx = x; by = y; }
+    }
+  }
+  state.anchor = { x: bx, y: by };
+  state.anchorScale = state.scale;
+}
+
+/* ================= desenho ================= */
+function resize() {
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  const w = Math.round(canvas.clientWidth * dpr);
+  const h = Math.round(canvas.clientHeight * dpr);
+  if (canvas.width !== w || canvas.height !== h) {
+    canvas.width = w; canvas.height = h;
+    if (gl) gl.viewport(0, 0, w, h);
+    state.dirty = true;
+  }
+}
+
+function draw() {
+  if (!gl || !state.cfg) return;
+  const cfg = state.cfg;
+  gl.uniform2f(uni.u_res, canvas.width, canvas.height);
+  gl.uniform2f(uni.u_center, state.cx, state.cy);
+  gl.uniform1f(uni.u_scale, state.scale);
+  gl.uniform2f(uni.u_c, cfg.c[0], cfg.c[1]);
+  gl.uniform2f(uni.u_p, cfg.p ? cfg.p[0] : 0, cfg.p ? cfg.p[1] : 0);
+  gl.uniform1i(uni.u_mode, cfg.mode);
+  gl.uniform1f(uni.u_iter, maxIterations());
+  const P = cfg.palette;
+  gl.uniform3fv(uni.u_palA, P.A);
+  gl.uniform3fv(uni.u_palB, P.B);
+  gl.uniform3fv(uni.u_palC, P.C);
+  gl.uniform3fv(uni.u_palD, P.D);
+  gl.uniform1f(uni.u_colScale, cfg.colScale);
+  gl.uniform1f(uni.u_colOffset, cfg.colOffset);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+}
+
+/* ================= legenda ================= */
+const legendEl = document.getElementById('legend');
+function fmtC(c) {
+  const re = c[0].toFixed(4).replace('-', '−');
+  const im = Math.abs(c[1]).toFixed(4);
+  return `${re} ${c[1] < 0 ? '−' : '+'} ${im}i`;
+}
+function fmtZoom(z) {
+  if (z >= 1000) return z.toExponential(1).replace('e+', 'e') + '×';
+  return (z >= 100 ? z.toFixed(0) : z.toFixed(1)) + '×';
+}
+function updateLegend() {
+  const cfg = state.cfg;
+  if (!cfg) return;
+  const parts = [];
+  parts.push(`<span class="k">palavra:</span> <b>${cfg.word}</b>`);
+  parts.push(`<span class="k">tipo:</span> <b>${cfg.label}</b>`);
+  parts.push(`<span class="k">fórmula:</span> <b>${FORMULAS[cfg.mode]}</b>`);
+  const isMandelForm = (cfg.mode === MODE.MANDEL || cfg.mode === MODE.SHIP ||
+                        cfg.mode === MODE.TRICORN || cfg.mode === MODE.NEWTON);
+  if (!isMandelForm) parts.push(`<span class="k">c =</span> <b>${fmtC(cfg.c)}</b>`);
+  if (cfg.p) parts.push(`<span class="k">p =</span> <b>${fmtC(cfg.p)}</b>`);
+  if (cfg.seed !== null)
+    parts.push(`<span class="k">seed:</span> <b>0x${cfg.seed.toString(16).padStart(8, '0')}</b>`);
+  parts.push(`<span class="k">zoom:</span> <b id="zoomval">${fmtZoom(zoomLevel())}</b>`);
+  legendEl.innerHTML = parts.join('  <span class="k">·</span>  ');
+}
+function updateZoomLabel() {
+  const el = document.getElementById('zoomval');
+  if (el) el.textContent = fmtZoom(zoomLevel());
+}
+
+/* ================= interação ================= */
+function screenToWorld(px, py) {
+  const rect = canvas.getBoundingClientRect();
+  const x = (px - rect.left) / rect.width * 2 - 1;
+  const y = 1 - (py - rect.top) / rect.height * 2;
+  const aspect = rect.width / rect.height;
+  return { x: state.cx + x * state.scale * aspect, y: state.cy + y * state.scale };
+}
+function zoomAt(wx, wy, factor) {
+  const ns = state.scale / factor;
+  const k = ns / state.scale;
+  state.cx = wx + (state.cx - wx) * k;
+  state.cy = wy + (state.cy - wy) * k;
+  state.scale = ns;
+  state.dirty = true;
+  updateZoomLabel();
+}
+
+canvas.addEventListener('wheel', (e) => {
+  e.preventDefault();
+  const w = screenToWorld(e.clientX, e.clientY);
+  zoomAt(w.x, w.y, Math.pow(1.0015, -e.deltaY));
+}, { passive: false });
+
+const pointers = new Map();
+let pinchDist = 0;
+canvas.addEventListener('pointerdown', (e) => {
+  canvas.setPointerCapture(e.pointerId);
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  canvas.classList.add('dragging');
+  if (pointers.size === 2) {
+    const [a, b] = [...pointers.values()];
+    pinchDist = Math.hypot(a.x - b.x, a.y - b.y);
+  }
+});
+canvas.addEventListener('pointermove', (e) => {
+  if (!pointers.has(e.pointerId)) return;
+  const prev = pointers.get(e.pointerId);
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  const rect = canvas.getBoundingClientRect();
+  if (pointers.size === 1) {
+    const aspect = rect.width / rect.height;
+    state.cx -= (e.clientX - prev.x) / rect.width * 2 * state.scale * aspect;
+    state.cy += (e.clientY - prev.y) / rect.height * 2 * state.scale;
+    state.dirty = true;
+  } else if (pointers.size === 2) {
+    const [a, b] = [...pointers.values()];
+    const d = Math.hypot(a.x - b.x, a.y - b.y);
+    if (pinchDist > 0 && d > 0) {
+      const mid = screenToWorld((a.x + b.x) / 2, (a.y + b.y) / 2);
+      zoomAt(mid.x, mid.y, d / pinchDist);
+    }
+    pinchDist = d;
+  }
+});
+function endPointer(e) {
+  pointers.delete(e.pointerId);
+  if (pointers.size < 2) pinchDist = 0;
+  if (pointers.size === 0) canvas.classList.remove('dragging');
+}
+canvas.addEventListener('pointerup', endPointer);
+canvas.addEventListener('pointercancel', endPointer);
+
+/* ================= botões ================= */
+const autoBtn = document.getElementById('auto');
+document.getElementById('zoom-in').addEventListener('click',
+  () => zoomAt(state.cx, state.cy, 1.7));
+document.getElementById('zoom-out').addEventListener('click',
+  () => zoomAt(state.cx, state.cy, 1 / 1.7));
+document.getElementById('reset').addEventListener('click', () => {
+  stopAuto();
+  state.cx = state.baseView.cx;
+  state.cy = state.baseView.cy;
+  state.scale = state.baseView.scale;
+  state.dirty = true;
+  updateZoomLabel();
+});
+
+function stopAuto() {
+  state.auto = false;
+  autoBtn.classList.remove('active');
+  autoBtn.textContent = '[ ▶ zoom automático ]';
+}
+autoBtn.addEventListener('click', () => {
+  if (state.auto) { stopAuto(); return; }
+  state.auto = true;
+  state.autoDir = 1;
+  findAnchor();
+  autoBtn.classList.add('active');
+  autoBtn.textContent = '[ ■ parar ]';
+});
+
+/* ================= zoom automático ================= */
+function stepAuto(dt) {
+  const rate = Math.exp(dt * 0.55 * state.autoDir); // fator de zoom por segundo
+  if (state.autoDir > 0) {
+    // mergulha em direção à âncora (fica fixa na tela) e centraliza aos poucos
+    const a = state.anchor;
+    const ns = state.scale / rate;
+    const k = ns / state.scale;
+    state.cx = a.x + (state.cx - a.x) * k;
+    state.cy = a.y + (state.cy - a.y) * k;
+    state.scale = ns;
+    const drift = 1 - Math.exp(-dt * 1.2);
+    state.cx += (a.x - state.cx) * drift;
+    state.cy += (a.y - state.cy) * drift;
+    // re-mira na borda conforme aprofunda
+    if (state.anchorScale / state.scale > 6) findAnchor();
+    if (zoomLevel() >= MAX_ZOOM) state.autoDir = -1;
+  } else {
+    state.scale = Math.min(state.baseView.scale, state.scale * rate);
+    const drift = 1 - Math.exp(-dt * 1.0);
+    state.cx += (state.baseView.cx - state.cx) * drift;
+    state.cy += (state.baseView.cy - state.cy) * drift;
+    if (zoomLevel() <= 1.02) {
+      state.cx = state.baseView.cx;
+      state.cy = state.baseView.cy;
+      state.scale = state.baseView.scale;
+      state.autoDir = 1;
+      findAnchor();
+    }
+  }
+  state.dirty = true;
+  updateZoomLabel();
+}
+
+/* ================= input da palavra ================= */
+const input = document.getElementById('word');
+let debounce = null;
+input.addEventListener('input', () => {
+  clearTimeout(debounce);
+  debounce = setTimeout(() => {
+    stopAuto();
+    setConfig(configFromWord(input.value));
+    const w = normalizeWord(input.value);
+    try {
+      history.replaceState(null, '',
+        w && w !== 'mandelbrot' ? '?w=' + encodeURIComponent(w) : location.pathname);
+    } catch (e) { /* file:// pode bloquear replaceState */ }
+  }, 220);
+});
+
+/* ================= loop principal ================= */
+let lastT = performance.now();
+function frame(t) {
+  const dt = Math.min(0.1, (t - lastT) / 1000);
+  lastT = t;
+  resize();
+  if (state.auto) stepAuto(dt);
+  if (state.dirty) {
+    draw();
+    state.dirty = false;
+  }
+  requestAnimationFrame(frame);
+}
+
+window.addEventListener('resize', () => { state.dirty = true; });
+
+const urlWord = new URLSearchParams(location.search).get('w') || '';
+if (urlWord) input.value = urlWord;
+setConfig(configFromWord(urlWord));
+if (gl) requestAnimationFrame(frame);
+</script>
+</body>
+</html>
